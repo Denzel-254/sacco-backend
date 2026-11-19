@@ -36,3 +36,11 @@ def health():
 @app.get(f"{settings.API_V1_PREFIX}/ping", tags=["meta"])
 def ping():
     return {"message": "pong"}
+
+
+# --- Routers ---
+from app.api.v1 import auth as auth_router  # noqa: E402
+from app.api.v1 import users as users_router  # noqa: E402
+
+app.include_router(auth_router.router, prefix=settings.API_V1_PREFIX)
+app.include_router(users_router.router, prefix=settings.API_V1_PREFIX)

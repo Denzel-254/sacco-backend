@@ -30,6 +30,7 @@ jobs:
       JWT_SECRET: test-secret-that-is-at-least-thirty-two-chars-long
       APP_ENV: test
       APP_DEBUG: "false"
+      CORS_ORIGINS: '["http://localhost"]'
 
     steps:
       - uses: actions/checkout@v4
