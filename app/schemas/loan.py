@@ -5,6 +5,7 @@ from typing import Optional
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.models.loan import LoanStatus, ScheduleStatus
+from app.models.transaction import PaymentMethod
 
 
 class LoanCreate(BaseModel):
@@ -45,3 +46,26 @@ class LoanScheduleRead(BaseModel):
 
 class DisburseRequest(BaseModel):
     disbursement_date: Optional[date] = None
+
+
+class RepaymentRequest(BaseModel):
+    amount: Decimal = Field(gt=0, max_digits=14, decimal_places=2)
+    payment_method: PaymentMethod = PaymentMethod.CASH
+    mpesa_receipt: Optional[str] = None
+    notes: Optional[str] = None
+
+
+class RepaymentTransactionRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    reference: str
+    loan_id: Optional[int] = None
+    amount: Decimal
+    payment_method: PaymentMethod
+    occurred_at: datetime
+
+
+class RepaymentResponse(BaseModel):
+    transaction: RepaymentTransactionRead
+    excess_credited_to_savings: Decimal

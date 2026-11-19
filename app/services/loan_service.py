@@ -182,3 +182,123 @@ def list_loans(
 
 def get_loan(db: Session, loan_id: int) -> Optional[Loan]:
     return db.get(Loan, loan_id)
+
+
+# ---------------------------------------------------------------------------
+# Repayments
+# ---------------------------------------------------------------------------
+
+def _lock_loan(db: Session, loan_id: int) -> Optional[Loan]:
+    """SELECT ... FOR UPDATE on the loan row — serializes concurrent repayments."""
+    return db.scalar(
+        select(Loan).where(Loan.id == loan_id).with_for_update()
+    )
+
+
+def apply_repayment(
+    db: Session,
+    loan_id: int,
+    *,
+    amount: Decimal,
+    payment_method: PaymentMethod,
+    recorded_by_user_id: Optional[int],
+    notes: Optional[str] = None,
+    mpesa_receipt: Optional[str] = None,
+) -> tuple[Transaction, Decimal]:
+    """Apply a repayment against a loan.
+
+    Returns (transaction, excess_credited_to_savings).
+
+    Behaviour:
+    - Walks schedule oldest-first, filling installments until the payment is
+      exhausted.
+    - If the payment exceeds the total outstanding balance, the loan closes
+      and the excess is credited to the member's deposits savings account.
+    - Partial payments leave installments in PARTIAL status.
+    """
+    amount = _money(amount)
+    if amount <= 0:
+        raise ValueError("Amount must be positive")
+
+    loan = _lock_loan(db, loan_id)
+    if loan is None:
+        raise ValueError("Loan not found")
+    if loan.status != LoanStatus.ACTIVE:
+        raise ValueError(f"Cannot repay loan in status {loan.status.value}")
+
+    remaining = amount
+    excess = Decimal("0.00")
+
+    # Fetch schedule under the same transaction. We do NOT FOR UPDATE the
+    # schedule rows because we already hold a lock on the loan row, which
+    # serializes all writers to this loan's schedule (every schedule write
+    # goes through this function).
+    schedules = list(
+        db.scalars(
+            select(LoanSchedule)
+            .where(LoanSchedule.loan_id == loan.id)
+            .order_by(LoanSchedule.installment_number)
+        )
+    )
+
+    for sched in schedules:
+        if remaining <= 0:
+            break
+        due = _money(Decimal(sched.amount_due) - Decimal(sched.amount_paid))
+        if due <= 0:
+            continue
+
+        applied = _money(min(remaining, due))
+        sched.amount_paid = _money(Decimal(sched.amount_paid) + applied)
+        remaining = _money(remaining - applied)
+
+        if Decimal(sched.amount_paid) >= Decimal(sched.amount_due):
+            sched.status = ScheduleStatus.PAID
+        else:
+            sched.status = ScheduleStatus.PARTIAL
+
+    # If we've filled all installments and there's still remaining amount,
+    # it's an overpayment / early payoff.
+    if remaining > 0:
+        # Any overpayment becomes the excess — but first, use it to fully
+        # clear the loan if outstanding_balance would go negative.
+        loan.outstanding_balance = _money(
+            Decimal(loan.outstanding_balance) - (amount - remaining)
+        )
+        excess = remaining
+        remaining = Decimal("0.00")
+        # Credit excess to member's savings
+        savings_service.deposit(
+            db,
+            member_id=loan.member_id,
+            account_type=SavingsType.DEPOSITS,
+            amount=excess,
+            payment_method=payment_method,
+            recorded_by_user_id=recorded_by_user_id,
+            notes=f"Overpayment on loan {loan.loan_number}",
+        )
+    else:
+        loan.outstanding_balance = _money(
+            Decimal(loan.outstanding_balance) - amount
+        )
+
+    # Close the loan when fully repaid
+    if Decimal(loan.outstanding_balance) <= 0:
+        loan.outstanding_balance = Decimal("0.00")
+        loan.status = LoanStatus.CLOSED
+
+    txn = Transaction(
+        reference=f"REP-{uuid4().hex[:12].upper()}",
+        member_id=loan.member_id,
+        loan_id=loan.id,
+        transaction_type=TransactionType.LOAN_REPAYMENT,
+        payment_method=payment_method,
+        status=TransactionStatus.COMPLETED,
+        amount=amount,
+        mpesa_receipt=mpesa_receipt,
+        recorded_by_user_id=recorded_by_user_id,
+        occurred_at=datetime.now(timezone.utc),
+        notes=notes or f"Repayment on loan {loan.loan_number}",
+    )
+    db.add(txn)
+    return txn, excess

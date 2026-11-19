@@ -11,6 +11,8 @@ from app.schemas.loan import (
     LoanCreate,
     LoanRead,
     LoanScheduleRead,
+    RepaymentRequest,
+    RepaymentResponse,
 )
 from app.services import audit_service, loan_service
 
@@ -164,3 +166,41 @@ def disburse(
     db.commit()
     db.refresh(loan)
     return loan
+
+
+@router.post("/{loan_id}/repay", response_model=RepaymentResponse)
+def repay(
+    loan_id: int,
+    body: RepaymentRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    try:
+        txn, excess = loan_service.apply_repayment(
+            db,
+            loan_id=loan_id,
+            amount=body.amount,
+            payment_method=body.payment_method,
+            recorded_by_user_id=user.id,
+            notes=body.notes,
+            mpesa_receipt=body.mpesa_receipt,
+        )
+    except ValueError as e:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(e))
+
+    audit_service.record(
+        db,
+        user_id=user.id,
+        action="repay",
+        entity_type="loan",
+        entity_id=loan_id,
+        new_value={
+            "amount": str(body.amount),
+            "reference": txn.reference,
+            "excess": str(excess),
+        },
+    )
+    db.commit()
+    db.refresh(txn)
+    return RepaymentResponse(transaction=txn, excess_credited_to_savings=excess)
