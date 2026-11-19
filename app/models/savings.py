@@ -9,9 +9,9 @@ from app.models.base import TimestampMixin
 
 
 class SavingsType(str, enum.Enum):
-    SHARES = "shares"           # non-withdrawable capital
-    DEPOSITS = "deposits"       # withdrawable
-    FIXED = "fixed"             # fixed-term
+    SHARES = "shares"
+    DEPOSITS = "deposits"
+    FIXED = "fixed"
 
 
 class SavingsAccount(Base, TimestampMixin):
@@ -27,10 +27,8 @@ class SavingsAccount(Base, TimestampMixin):
     account_type: Mapped[SavingsType] = mapped_column(
         Enum(SavingsType, name="savings_type"), nullable=False
     )
-    # Balance is maintained transactionally — always updated inside the same DB
-    # transaction that creates the ledger row. Never edited directly by an API.
     balance: Mapped[Decimal] = mapped_column(
         Numeric(14, 2), default=Decimal("0.00"), nullable=False
     )
 
-    member = relationship("Member", lazy="joined")
+    member = relationship("Member", lazy="select")

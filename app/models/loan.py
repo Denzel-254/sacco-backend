@@ -48,7 +48,7 @@ class Loan(Base, TimestampMixin):
     disbursed_at: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     maturity_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
 
-    member = relationship("Member", lazy="joined")
+    member = relationship("Member", lazy="select")
     schedules = relationship("LoanSchedule", back_populates="loan", cascade="all, delete-orphan")
 
 
