@@ -40,6 +40,7 @@ class Settings(BaseSettings):
     MPESA_PASSKEY: str = ""
     MPESA_SHORTCODE: str = ""
     MPESA_ENV: str = "sandbox"
+    MPESA_CALLBACK_SECRET: str = ""
 
     # SMS
     AT_API_KEY: str = ""

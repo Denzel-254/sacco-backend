@@ -40,6 +40,7 @@ def ping():
 
 from app.api.v1 import auth as auth_router  # noqa: E402
 from app.api.v1 import loans as loans_router  # noqa: E402
+from app.api.v1 import mpesa as mpesa_router  # noqa: E402
 from app.api.v1 import members as members_router  # noqa: E402
 from app.api.v1 import savings as savings_router  # noqa: E402
 from app.api.v1 import users as users_router  # noqa: E402
@@ -49,3 +50,4 @@ app.include_router(users_router.router, prefix=settings.API_V1_PREFIX)
 app.include_router(members_router.router, prefix=settings.API_V1_PREFIX)
 app.include_router(savings_router.router, prefix=settings.API_V1_PREFIX)
 app.include_router(loans_router.router, prefix=settings.API_V1_PREFIX)
+app.include_router(mpesa_router.router, prefix=settings.API_V1_PREFIX)
