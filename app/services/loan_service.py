@@ -1,0 +1,184 @@
+from datetime import date, datetime, timezone
+from decimal import ROUND_HALF_UP, Decimal
+from typing import Optional
+from uuid import uuid4
+
+from sqlalchemy import select, text
+from sqlalchemy.orm import Session
+
+from app.models.loan import Loan, LoanSchedule, LoanStatus, ScheduleStatus
+from app.models.savings import SavingsType
+from app.models.transaction import PaymentMethod, Transaction, TransactionStatus, TransactionType
+from app.schemas.loan import LoanCreate
+from app.services import savings_service
+
+TWO_PLACES = Decimal("0.01")
+
+
+def _money(value: Decimal) -> Decimal:
+    return value.quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+
+
+def _next_loan_number(db: Session) -> str:
+    seq_val = db.scalar(text("SELECT nextval('loan_number_seq')"))
+    return f"LON-{int(seq_val):06d}"
+
+
+def _monthly_installment(principal: Decimal, annual_rate: Decimal, term_months: int) -> Decimal:
+    if annual_rate == 0:
+        return _money(principal / Decimal(term_months))
+    r = (annual_rate / Decimal(100)) / Decimal(12)
+    n = Decimal(term_months)
+    factor = (Decimal(1) + r) ** n
+    return _money(principal * r * factor / (factor - Decimal(1)))
+
+
+def _add_months(d: date, months: int) -> date:
+    y, m = d.year, d.month
+    m += months
+    y += (m - 1) // 12
+    m = (m - 1) % 12 + 1
+    day = min(d.day, 28)
+    return date(y, m, day)
+
+
+def build_schedule(
+    principal: Decimal, annual_rate: Decimal, term_months: int, start_date: date
+) -> tuple[list[dict], Decimal]:
+    installment = _monthly_installment(principal, annual_rate, term_months)
+    r = (annual_rate / Decimal(100)) / Decimal(12) if annual_rate > 0 else Decimal(0)
+
+    balance = principal
+    rows: list[dict] = []
+    total = Decimal(0)
+    for i in range(1, term_months + 1):
+        due_date = _add_months(start_date, i)
+        if i == term_months:
+            amount_due = _money(balance)
+        else:
+            amount_due = _money(installment)
+
+        interest_part = _money(balance * r) if r > 0 else Decimal(0)
+        principal_part = _money(amount_due - interest_part)
+
+        rows.append(
+            {
+                "installment_number": i,
+                "due_date": due_date,
+                "amount_due": amount_due,
+            }
+        )
+        balance = _money(balance - principal_part)
+        total += amount_due
+
+    return rows, _money(total)
+
+
+def create_loan(db: Session, data: LoanCreate) -> Loan:
+    loan = Loan(
+        loan_number=_next_loan_number(db),
+        member_id=data.member_id,
+        principal=data.principal,
+        interest_rate=data.interest_rate,
+        term_months=data.term_months,
+        total_repayable=Decimal(0),
+        outstanding_balance=Decimal(0),
+        status=LoanStatus.PENDING,
+    )
+    db.add(loan)
+    db.commit()
+    db.refresh(loan)
+    return loan
+
+
+def approve_loan(db: Session, loan: Loan) -> Loan:
+    if loan.status != LoanStatus.PENDING:
+        raise ValueError(f"Cannot approve loan in status {loan.status.value}")
+    loan.status = LoanStatus.APPROVED
+    db.commit()
+    db.refresh(loan)
+    return loan
+
+
+def reject_loan(db: Session, loan: Loan) -> Loan:
+    if loan.status != LoanStatus.PENDING:
+        raise ValueError(f"Cannot reject loan in status {loan.status.value}")
+    loan.status = LoanStatus.REJECTED
+    db.commit()
+    db.refresh(loan)
+    return loan
+
+
+def disburse_loan(
+    db: Session,
+    loan: Loan,
+    *,
+    disbursement_date: Optional[date],
+    recorded_by_user_id: Optional[int],
+) -> Transaction:
+    if loan.status != LoanStatus.APPROVED:
+        raise ValueError(f"Cannot disburse loan in status {loan.status.value}")
+
+    start = disbursement_date or date.today()
+    rows, total_repayable = build_schedule(
+        principal=loan.principal,
+        annual_rate=loan.interest_rate,
+        term_months=loan.term_months,
+        start_date=start,
+    )
+
+    for row in rows:
+        db.add(
+            LoanSchedule(
+                loan_id=loan.id,
+                installment_number=row["installment_number"],
+                due_date=row["due_date"],
+                amount_due=row["amount_due"],
+                amount_paid=Decimal(0),
+                status=ScheduleStatus.PENDING,
+            )
+        )
+
+    loan.total_repayable = total_repayable
+    loan.outstanding_balance = total_repayable
+    loan.status = LoanStatus.ACTIVE
+    loan.disbursed_at = start
+    loan.maturity_date = rows[-1]["due_date"]
+
+    savings_service.deposit(
+        db,
+        member_id=loan.member_id,
+        account_type=SavingsType.DEPOSITS,
+        amount=loan.principal,
+        payment_method=PaymentMethod.CASH,
+        recorded_by_user_id=recorded_by_user_id,
+        notes=f"Loan disbursement {loan.loan_number}",
+    )
+
+    txn = Transaction(
+        reference=f"DIS-{uuid4().hex[:12].upper()}",
+        member_id=loan.member_id,
+        loan_id=loan.id,
+        transaction_type=TransactionType.LOAN_DISBURSEMENT,
+        payment_method=PaymentMethod.CASH,
+        status=TransactionStatus.COMPLETED,
+        amount=loan.principal,
+        recorded_by_user_id=recorded_by_user_id,
+        occurred_at=datetime.now(timezone.utc),
+        notes=f"Loan {loan.loan_number} disbursement",
+    )
+    db.add(txn)
+    return txn
+
+
+def list_loans(
+    db: Session, skip: int = 0, limit: int = 100, status: Optional[LoanStatus] = None
+) -> list[Loan]:
+    stmt = select(Loan).order_by(Loan.id)
+    if status is not None:
+        stmt = stmt.where(Loan.status == status)
+    return list(db.scalars(stmt.offset(skip).limit(limit)))
+
+
+def get_loan(db: Session, loan_id: int) -> Optional[Loan]:
+    return db.get(Loan, loan_id)

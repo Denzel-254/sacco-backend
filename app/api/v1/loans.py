@@ -1,0 +1,166 @@
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.api.deps import get_current_user
+from app.db.session import get_db
+from app.models.loan import LoanSchedule, LoanStatus
+from app.models.user import User
+from app.schemas.loan import (
+    DisburseRequest,
+    LoanCreate,
+    LoanRead,
+    LoanScheduleRead,
+)
+from app.services import audit_service, loan_service
+
+router = APIRouter(prefix="/loans", tags=["loans"])
+
+
+@router.post("", response_model=LoanRead, status_code=status.HTTP_201_CREATED)
+def create_loan(
+    body: LoanCreate,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    loan = loan_service.create_loan(db, body)
+    audit_service.record(
+        db,
+        user_id=user.id,
+        action="create",
+        entity_type="loan",
+        entity_id=loan.id,
+        new_value={
+            "loan_number": loan.loan_number,
+            "principal": str(loan.principal),
+            "term_months": loan.term_months,
+        },
+    )
+    db.commit()
+    return loan
+
+
+@router.get("", response_model=list[LoanRead])
+def list_loans(
+    db: Session = Depends(get_db),
+    _user: User = Depends(get_current_user),
+    skip: int = 0,
+    limit: int = 100,
+    status_filter: LoanStatus | None = None,
+):
+    return loan_service.list_loans(db, skip=skip, limit=limit, status=status_filter)
+
+
+@router.get("/{loan_id}", response_model=LoanRead)
+def get_loan(
+    loan_id: int,
+    db: Session = Depends(get_db),
+    _user: User = Depends(get_current_user),
+):
+    loan = loan_service.get_loan(db, loan_id)
+    if loan is None:
+        raise HTTPException(status_code=404, detail="Loan not found")
+    return loan
+
+
+@router.get("/{loan_id}/schedule", response_model=list[LoanScheduleRead])
+def get_schedule(
+    loan_id: int,
+    db: Session = Depends(get_db),
+    _user: User = Depends(get_current_user),
+):
+    rows = list(
+        db.scalars(
+            select(LoanSchedule)
+            .where(LoanSchedule.loan_id == loan_id)
+            .order_by(LoanSchedule.installment_number)
+        )
+    )
+    return rows
+
+
+@router.post("/{loan_id}/approve", response_model=LoanRead)
+def approve(
+    loan_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    loan = loan_service.get_loan(db, loan_id)
+    if loan is None:
+        raise HTTPException(status_code=404, detail="Loan not found")
+    try:
+        loan = loan_service.approve_loan(db, loan)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    audit_service.record(
+        db,
+        user_id=user.id,
+        action="approve",
+        entity_type="loan",
+        entity_id=loan.id,
+        new_value={"status": loan.status.value},
+    )
+    db.commit()
+    return loan
+
+
+@router.post("/{loan_id}/reject", response_model=LoanRead)
+def reject(
+    loan_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    loan = loan_service.get_loan(db, loan_id)
+    if loan is None:
+        raise HTTPException(status_code=404, detail="Loan not found")
+    try:
+        loan = loan_service.reject_loan(db, loan)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    audit_service.record(
+        db,
+        user_id=user.id,
+        action="reject",
+        entity_type="loan",
+        entity_id=loan.id,
+        new_value={"status": loan.status.value},
+    )
+    db.commit()
+    return loan
+
+
+@router.post("/{loan_id}/disburse", response_model=LoanRead)
+def disburse(
+    loan_id: int,
+    body: DisburseRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    loan = loan_service.get_loan(db, loan_id)
+    if loan is None:
+        raise HTTPException(status_code=404, detail="Loan not found")
+    try:
+        txn = loan_service.disburse_loan(
+            db,
+            loan,
+            disbursement_date=body.disbursement_date,
+            recorded_by_user_id=user.id,
+        )
+    except ValueError as e:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(e))
+    audit_service.record(
+        db,
+        user_id=user.id,
+        action="disburse",
+        entity_type="loan",
+        entity_id=loan.id,
+        new_value={
+            "status": loan.status.value,
+            "total_repayable": str(loan.total_repayable),
+            "reference": txn.reference,
+        },
+    )
+    db.commit()
+    db.refresh(loan)
+    return loan
