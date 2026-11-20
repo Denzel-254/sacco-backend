@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.db.session import get_db
+from app.db.session import get_db
 from app.services import mpesa_service, reconciliation_service, sms_service
 
 logger = logging.getLogger(__name__)
@@ -118,3 +119,37 @@ async def stkpush(body: StkPushRequest, request: Request):
         raise HTTPException(status_code=502, detail=f"Daraja error: {e}")
 
     return result
+
+
+@router.get("/transactions")
+def list_mpesa_transactions(
+    request: Request,
+    db: Session = Depends(get_db),
+    limit: int = 100,
+):
+    """List transactions that came in via MPESA (C2B or STK)."""
+    from sqlalchemy import select
+    from app.models.transaction import PaymentMethod, Transaction
+
+    rows = list(
+        db.scalars(
+            select(Transaction)
+            .where(Transaction.payment_method == PaymentMethod.MPESA)
+            .order_by(Transaction.id.desc())
+            .limit(limit)
+        )
+    )
+    return [
+        {
+            "id": t.id,
+            "reference": t.reference,
+            "member_id": t.member_id,
+            "amount": str(t.amount),
+            "mpesa_receipt": t.mpesa_receipt,
+            "transaction_type": t.transaction_type.value,
+            "status": t.status.value,
+            "occurred_at": t.occurred_at.isoformat(),
+            "notes": t.notes,
+        }
+        for t in rows
+    ]

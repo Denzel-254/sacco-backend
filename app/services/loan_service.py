@@ -34,11 +34,16 @@ def _monthly_installment(principal: Decimal, annual_rate: Decimal, term_months: 
 
 
 def _add_months(d: date, months: int) -> date:
+    """Advance a date by N calendar months, preserving the day-of-month
+    when possible and clamping only when the target month is shorter
+    (e.g. Jan 31 + 1 month = Feb 28/29)."""
+    import calendar
     y, m = d.year, d.month
     m += months
     y += (m - 1) // 12
     m = (m - 1) % 12 + 1
-    day = min(d.day, 28)
+    last_day = calendar.monthrange(y, m)[1]
+    day = min(d.day, last_day)
     return date(y, m, day)
 
 

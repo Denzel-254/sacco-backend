@@ -28,3 +28,8 @@ def list_users(
 ):
     from sqlalchemy import select
     return list(db.scalars(select(User).order_by(User.id)))
+
+
+@router.get("/me")
+def read_me(user: User = Depends(get_current_user)):
+    return user
