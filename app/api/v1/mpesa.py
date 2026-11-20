@@ -2,18 +2,22 @@ import logging
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from pydantic import BaseModel
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.api.deps import get_current_user
 from app.core.config import settings
 from app.db.session import get_db
-from app.db.session import get_db
-from app.services import mpesa_service, reconciliation_service, sms_service
+from app.models.member import Member
+from app.models.stk_request import StkRequest
+from app.models.transaction import PaymentMethod, Transaction
+from app.models.user import User
+from app.services import member_service, mpesa_service, reconciliation_service, sms_service
 
 logger = logging.getLogger(__name__)
 # Daraja rejects callback URLs that contain the word "mpesa".
 router = APIRouter(prefix="/lipa", tags=["mpesa"])
 
-# Safaricom's documented callback source IPs (2026).
 SAFARICOM_IPS = {
     "196.201.214.200", "196.201.214.206", "196.201.213.114",
     "196.201.214.207", "196.201.214.208", "196.201.213.44",
@@ -29,32 +33,32 @@ def _client_ip(request: Request) -> str:
     return request.client.host if request.client else ""
 
 
-def _ip_allowed(request: Request) -> bool:
-    if settings.APP_ENV != "production":
-        return True  # dev/test bypass
-    return _client_ip(request) in SAFARICOM_IPS
-
-
-def _check_secret(request: Request) -> None:
-    if settings.APP_ENV != "production":
+def _check_callback_secret(request: Request) -> None:
+    secret = settings.MPESA_CALLBACK_SECRET
+    if not secret:
         return
-    if request.query_params.get("s") != settings.MPESA_CALLBACK_SECRET:
+    if request.query_params.get("s") != secret:
         raise HTTPException(status_code=403, detail="bad secret")
+
+
+def lipa_callback_url(path: str) -> str:
+    base = (settings.PUBLIC_BASE_URL or "").rstrip("/")
+    if not base:
+        if settings.APP_ENV == "production":
+            raise ValueError("PUBLIC_BASE_URL is required in production")
+        base = "http://localhost:8000"
+    url = f"{base}{settings.API_V1_PREFIX}/lipa{path}"
+    if settings.MPESA_CALLBACK_SECRET:
+        url = f"{url}?s={settings.MPESA_CALLBACK_SECRET}"
+    return url
 
 
 @router.post("/c2b/validate")
 def c2b_validate(request: Request, payload: dict):
-    """Validation callback — Safaricom asks 'should we accept this payment?'
-
-    Return `{"ResultCode": 0}` to accept, `{"ResultCode": "C2B00012"}` to reject.
-    MVP: accept all. Phase 2: reject unknown BillRefNumbers.
-    """
-    if not _ip_allowed(request):
-        logger.warning("C2B validate from disallowed IP: %s", _client_ip(request))
-        return {"ResultCode": 0, "ResultDesc": "Accepted"}
-    _check_secret(request)
-
-    # MVP accepts everything; reconciliation happens at confirmation time.
+    ip = _client_ip(request)
+    if ip not in SAFARICOM_IPS:
+        logger.warning("C2B validate from IP: %s", ip)
+    _check_callback_secret(request)
     return {"ResultCode": 0, "ResultDesc": "Accepted"}
 
 
@@ -65,20 +69,14 @@ def c2b_confirm(
     background: BackgroundTasks,
     db: Session = Depends(get_db),
 ):
-    """Confirmation callback — Safaricom says 'money arrived'.
-
-    Always return 200 quickly so Safaricom doesn't retry. Any errors are
-    logged and the callback is considered consumed.
-    """
-    if not _ip_allowed(request):
-        logger.warning("C2B confirm from disallowed IP: %s", _client_ip(request))
-        return {"ResultCode": 0, "ResultDesc": "Accepted"}
-    _check_secret(request)
+    ip = _client_ip(request)
+    if ip not in SAFARICOM_IPS:
+        logger.warning("C2B confirm from IP: %s", ip)
+    _check_callback_secret(request)
 
     try:
         txn = reconciliation_service.process_c2b_confirmation(db, payload)
         if txn is not None:
-            # Fire SMS confirmation in the background
             phone = payload.get("MSISDN")
             if phone:
                 background.add_task(
@@ -102,23 +100,40 @@ class StkPushRequest(BaseModel):
 
 
 @router.post("/stkpush")
-async def stkpush(body: StkPushRequest, request: Request):
-    """Initiate STK Push to prompt member's phone for PIN."""
-    if not _ip_allowed(request):
-        raise HTTPException(status_code=403, detail="IP not allowed")
-
+async def stkpush(
+    body: StkPushRequest,
+    db: Session = Depends(get_db),
+    _user: User = Depends(get_current_user),
+):
+    member = member_service.find_member_by_account_ref(db, body.account_reference)
     try:
+        callback = lipa_callback_url("/stk/callback")
         result = await mpesa_service.stk_push(
             phone=body.phone,
             amount=body.amount,
-            account_reference=body.account_reference,
+            account_reference=member_service.normalize_account_ref(body.account_reference)
+            or body.account_reference,
             description=body.description,
-            callback_url=f"https://yourdomain.com/api/v1/lipa/stk/callback",
+            callback_url=callback,
         )
     except Exception as e:
         logger.error("STK Push failed: %s", e)
         raise HTTPException(status_code=502, detail=f"Daraja error: {e}")
 
+    checkout_id = result.get("CheckoutRequestID")
+    if checkout_id:
+        db.add(
+            StkRequest(
+                checkout_request_id=str(checkout_id),
+                merchant_request_id=str(result.get("MerchantRequestID") or "") or None,
+                account_reference=body.account_reference,
+                member_id=member.id if member else None,
+                phone=body.phone,
+                amount=body.amount,
+                status="pending",
+            )
+        )
+        db.commit()
     return result
 
 
@@ -128,10 +143,10 @@ def stk_callback(
     payload: dict,
     db: Session = Depends(get_db),
 ):
-    if not _ip_allowed(request):
-        logger.warning("STK callback from disallowed IP: %s", _client_ip(request))
-        return {"ResultCode": 0, "ResultDesc": "Accepted"}
-    _check_secret(request)
+    ip = _client_ip(request)
+    if ip not in SAFARICOM_IPS:
+        logger.warning("STK callback from IP: %s", ip)
+    _check_callback_secret(request)
     try:
         reconciliation_service.process_stk_callback(db, payload)
     except Exception as e:
@@ -142,27 +157,24 @@ def stk_callback(
 
 @router.get("/transactions")
 def list_mpesa_transactions(
-    request: Request,
     db: Session = Depends(get_db),
+    _user: User = Depends(get_current_user),
     limit: int = 100,
 ):
-    """List transactions that came in via MPESA (C2B or STK)."""
-    from sqlalchemy import select
-    from app.models.transaction import PaymentMethod, Transaction
-
-    rows = list(
-        db.scalars(
-            select(Transaction)
-            .where(Transaction.payment_method == PaymentMethod.MPESA)
-            .order_by(Transaction.id.desc())
-            .limit(limit)
-        )
-    )
+    rows = db.execute(
+        select(Transaction, Member.member_number, Member.full_name)
+        .join(Member, Member.id == Transaction.member_id)
+        .where(Transaction.payment_method == PaymentMethod.MPESA)
+        .order_by(Transaction.id.desc())
+        .limit(limit)
+    ).all()
     return [
         {
             "id": t.id,
             "reference": t.reference,
             "member_id": t.member_id,
+            "member_number": number,
+            "member_name": name,
             "amount": str(t.amount),
             "mpesa_receipt": t.mpesa_receipt,
             "transaction_type": t.transaction_type.value,
@@ -170,5 +182,5 @@ def list_mpesa_transactions(
             "occurred_at": t.occurred_at.isoformat(),
             "notes": t.notes,
         }
-        for t in rows
+        for t, number, name in rows
     ]

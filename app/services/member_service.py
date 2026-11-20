@@ -17,7 +17,40 @@ from app.schemas.transaction import TransactionRead
 
 def _next_member_number(db: Session) -> str:
     seq_val = db.scalar(text("SELECT nextval('member_number_seq')"))
-    return f"MBR-{int(seq_val):06d}"
+    return f"MBR{int(seq_val):06d}"
+
+
+def normalize_account_ref(value: str | None) -> str:
+    return "".join(ch for ch in (value or "").upper() if ch.isalnum())
+
+
+def find_member_by_account_ref(db: Session, value: str | None) -> Optional[Member]:
+    needle = normalize_account_ref(value)
+    if not needle:
+        return None
+    return db.scalar(
+        select(Member).where(
+            func.replace(func.upper(Member.member_number), "-", "") == needle
+        )
+    )
+
+
+def normalize_phone_digits(value: str | None) -> str:
+    digits = "".join(ch for ch in (value or "") if ch.isdigit())
+    if digits.startswith("0") and len(digits) == 10:
+        digits = "254" + digits[1:]
+    return digits
+
+
+def find_member_by_phone_digits(db: Session, value: str | None) -> Optional[Member]:
+    needle = normalize_phone_digits(value)
+    if len(needle) < 9:
+        return None
+    tail = needle[-9:]
+    for member in db.scalars(select(Member)):
+        if normalize_phone_digits(member.phone).endswith(tail):
+            return member
+    return None
 
 
 def create_member(db: Session, data: MemberCreate) -> Member:

@@ -28,8 +28,11 @@ class Settings(BaseSettings):
     # Database
     DATABASE_URL: str
 
-    # CORS — must be a JSON list in .env, e.g. ["http://localhost:5173"]
+    # CORS — must be a JSON list in .env, e.g. ["https://app.example.com"]
     CORS_ORIGINS: List[str] = []
+
+    # Public HTTPS origin of this API (no trailing slash). Used for Daraja callbacks.
+    PUBLIC_BASE_URL: str = ""
 
     # Rate limiting
     LOGIN_RATE_LIMIT: str = "5/minute"

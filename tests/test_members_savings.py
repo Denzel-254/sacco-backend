@@ -33,7 +33,8 @@ def _create_member(client, headers, name, phone):
 def test_create_member_assigns_member_number(client, admin_user):
     headers = _login(client, admin_user)
     m = _create_member(client, headers, "Jane Wanjiru", "+254700000001")
-    assert m["member_number"].startswith("MBR-")
+    assert m["member_number"].startswith("MBR")
+    assert "-" not in m["member_number"]
     assert m["full_name"] == "Jane Wanjiru"
 
 

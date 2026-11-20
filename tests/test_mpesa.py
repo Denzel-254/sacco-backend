@@ -118,8 +118,27 @@ def test_c2b_validate_returns_accept(client, admin_user):
     assert r.json()["ResultCode"] == 0
 
 
+def test_c2b_confirm_matches_hyphenless_member_number(client, admin_user, db):
+    headers = _login(client, admin_user)
+    member = _make_member(client, headers)
+    hyphenated = member["member_number"][:3] + "-" + member["member_number"][3:]
+    payload = {
+        "TransID": "HYPHEN1",
+        "TransAmount": "250.00",
+        "BillRefNumber": hyphenated,
+        "MSISDN": "254700000001",
+    }
+    with patch("app.api.v1.mpesa.sms_service.send_sms", return_value={"ok": True}):
+        r = client.post("/api/v1/lipa/c2b/confirm", json=payload)
+    assert r.status_code == 200, r.text
+    txn = db.scalar(select(Transaction).where(Transaction.mpesa_receipt == "HYPHEN1"))
+    assert txn is not None
+    assert txn.member_id == member["id"]
+
+
 def test_stkpush_calls_daraja(client, admin_user):
-    """STK Push endpoint hits Daraja (mocked) and returns the response."""
+    headers = _login(client, admin_user)
+    member = _make_member(client, headers)
     with patch(
         "app.api.v1.mpesa.mpesa_service.stk_push",
         new=AsyncMock(return_value={
@@ -131,10 +150,11 @@ def test_stkpush_calls_daraja(client, admin_user):
     ):
         r = client.post(
             "/api/v1/lipa/stkpush",
+            headers=headers,
             json={
                 "phone": "254708374149",
                 "amount": 100,
-                "account_reference": "MBR-000001",
+                "account_reference": member["member_number"],
             },
         )
     assert r.status_code == 200, r.text

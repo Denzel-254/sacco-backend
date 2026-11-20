@@ -17,8 +17,9 @@ from sqlalchemy.orm import Session
 
 from app.models.member import Member
 from app.models.savings import SavingsType
+from app.models.stk_request import StkRequest
 from app.models.transaction import PaymentMethod, Transaction, TransactionStatus, TransactionType
-from app.services import savings_service
+from app.services import member_service, savings_service
 
 
 def process_c2b_confirmation(db: Session, payload: dict) -> Optional[Transaction]:
@@ -50,7 +51,7 @@ def process_c2b_confirmation(db: Session, payload: dict) -> Optional[Transaction
         raise ValueError("TransAmount must be positive")
 
     member_number = (payload.get("BillRefNumber") or "").strip()
-    member = db.scalar(select(Member).where(Member.member_number == member_number))
+    member = member_service.find_member_by_account_ref(db, member_number)
 
     member_id = member.id if member else 0  # 0 = unmatched placeholder
     notes = f"MPESA C2B {trans_id}"
@@ -90,8 +91,15 @@ def process_stk_callback(db: Session, payload: dict) -> Optional[Transaction]:
     """Handle an STK Push callback. Only success (ResultCode=0) creates a transaction."""
     stk = payload.get("Body", {}).get("stkCallback", {})
     result_code = stk.get("ResultCode")
+    checkout_id = stk.get("CheckoutRequestID")
     if result_code != 0:
-        # User cancelled, insufficient funds, etc. — no transaction
+        if checkout_id:
+            pending = db.scalar(
+                select(StkRequest).where(StkRequest.checkout_request_id == checkout_id)
+            )
+            if pending is not None:
+                pending.status = "failed"
+                db.commit()
         return None
 
     metadata = {
@@ -109,4 +117,48 @@ def process_stk_callback(db: Session, payload: dict) -> Optional[Transaction]:
     if existing is not None:
         return None
 
-    return None  # STK callback payload lacks BillRef — route via original CheckoutRequestID lookup in Phase 2
+    checkout_id = stk.get("CheckoutRequestID")
+    pending = None
+    if checkout_id:
+        pending = db.scalar(select(StkRequest).where(StkRequest.checkout_request_id == checkout_id))
+
+    member = None
+    account_ref = None
+    if pending is not None:
+        account_ref = pending.account_reference
+        if pending.member_id:
+            member = db.get(Member, pending.member_id)
+        if member is None:
+            member = member_service.find_member_by_account_ref(db, account_ref)
+
+    if member is None:
+        phone = str(metadata.get("PhoneNumber") or "")
+        if phone:
+            member = member_service.find_member_by_phone_digits(db, phone)
+
+    if member is None:
+        raise ValueError(
+            f"STK receipt {receipt} has no matching member (checkout={checkout_id})"
+        )
+
+    amount = Decimal(str(amount_str))
+    txn = savings_service.deposit(
+        db,
+        member_id=member.id,
+        account_type=SavingsType.DEPOSITS,
+        amount=amount,
+        payment_method=PaymentMethod.MPESA,
+        recorded_by_user_id=None,
+        notes=f"STK {receipt}" + (f" ref {account_ref}" if account_ref else ""),
+        mpesa_receipt=receipt,
+    )
+    if pending is not None:
+        pending.status = "completed"
+        pending.member_id = member.id
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        return None
+    db.refresh(txn)
+    return txn
