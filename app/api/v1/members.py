@@ -7,7 +7,13 @@ from app.api.deps import get_current_user
 from app.db.session import get_db
 from app.models.member import MemberStatus
 from app.models.user import User
-from app.schemas.member import MemberCreate, MemberProfile, MemberRead, MemberUpdate
+from app.schemas.member import (
+    MemberCreate,
+    MemberProfile,
+    MemberRead,
+    MemberSuspendRequest,
+    MemberUpdate,
+)
 from app.services import audit_service, member_service
 
 router = APIRouter(prefix="/members", tags=["members"])
@@ -94,3 +100,66 @@ def update_member(
     db.commit()
     extras = member_service._balances_for(db, [member.id]).get(member.id)
     return member_service.to_member_read(member, extras)
+
+
+def _member_read(db, member):
+    extras = member_service._balances_for(db, [member.id]).get(member.id)
+    return member_service.to_member_read(member, extras)
+
+
+@router.post("/{member_id}/suspend", response_model=MemberRead)
+def suspend_member(
+    member_id: int,
+    body: MemberSuspendRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    member = member_service.get_member(db, member_id)
+    if member is None:
+        raise HTTPException(status_code=404, detail="Member not found")
+    old_status = member.status.value
+    try:
+        member = member_service.suspend_member(db, member, reason=body.reason)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    audit_service.record(
+        db,
+        user_id=user.id,
+        action="suspend",
+        entity_type="member",
+        entity_id=member.id,
+        old_value={"status": old_status},
+        new_value={"status": member.status.value, "reason": body.reason},
+    )
+    db.commit()
+    db.refresh(member)
+    return _member_read(db, member)
+
+
+@router.post("/{member_id}/activate", response_model=MemberRead)
+def activate_member(
+    member_id: int,
+    body: MemberSuspendRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    member = member_service.get_member(db, member_id)
+    if member is None:
+        raise HTTPException(status_code=404, detail="Member not found")
+    old_status = member.status.value
+    try:
+        member = member_service.activate_member(db, member, reason=body.reason)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    audit_service.record(
+        db,
+        user_id=user.id,
+        action="activate",
+        entity_type="member",
+        entity_id=member.id,
+        old_value={"status": old_status},
+        new_value={"status": member.status.value, "reason": body.reason},
+    )
+    db.commit()
+    db.refresh(member)
+    return _member_read(db, member)

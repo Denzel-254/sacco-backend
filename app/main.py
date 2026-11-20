@@ -45,6 +45,9 @@ from app.api.v1 import reports as reports_router  # noqa: E402
 from app.api.v1 import members as members_router  # noqa: E402
 from app.api.v1 import savings as savings_router  # noqa: E402
 from app.api.v1 import users as users_router  # noqa: E402
+from app.api.v1 import fees as fees_router  # noqa: E402
+from app.api.v1 import transactions as transactions_router  # noqa: E402
+from app.api.v1 import collections as collections_router  # noqa: E402
 
 app.include_router(auth_router.router, prefix=settings.API_V1_PREFIX)
 app.include_router(users_router.router, prefix=settings.API_V1_PREFIX)
@@ -53,3 +56,6 @@ app.include_router(savings_router.router, prefix=settings.API_V1_PREFIX)
 app.include_router(loans_router.router, prefix=settings.API_V1_PREFIX)
 app.include_router(mpesa_router.router, prefix=settings.API_V1_PREFIX)
 app.include_router(reports_router.router, prefix=settings.API_V1_PREFIX)
+app.include_router(fees_router.router, prefix=settings.API_V1_PREFIX)
+app.include_router(transactions_router.router, prefix=settings.API_V1_PREFIX)
+app.include_router(collections_router.router, prefix=settings.API_V1_PREFIX)

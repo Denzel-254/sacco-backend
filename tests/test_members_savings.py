@@ -209,3 +209,70 @@ def test_concurrent_withdrawals_cannot_overdraw(admin_user, db):
         assert Decimal(acct.balance) == Decimal("20.00"), f"Balance is {acct.balance}"
     finally:
         check.close()
+
+
+def test_suspend_member_blocks_deposits_and_loans(client, admin_user):
+    headers = _login(client, admin_user)
+    m = _create_member(client, headers, "Frozen Member", "+254700000099")
+    member_id = m["id"]
+
+    r = client.post(
+        f"/api/v1/members/{member_id}/suspend",
+        headers=headers,
+        json={"reason": "Missed KYC review"},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "suspended"
+    assert "Missed KYC review" in (r.json().get("notes") or "")
+
+    dep = client.post(
+        "/api/v1/savings/deposit",
+        headers=headers,
+        json={
+            "member_id": member_id,
+            "account_type": "deposits",
+            "amount": "500.00",
+            "payment_method": "cash",
+        },
+    )
+    assert dep.status_code == 400
+    assert "suspended" in dep.json()["detail"].lower()
+
+    loan = client.post(
+        "/api/v1/loans",
+        headers=headers,
+        json={
+            "member_id": member_id,
+            "principal": "10000.00",
+            "interest_rate": "12.00",
+            "term_months": 6,
+        },
+    )
+    assert loan.status_code == 400
+
+    again = client.post(
+        f"/api/v1/members/{member_id}/suspend",
+        headers=headers,
+        json={},
+    )
+    assert again.status_code == 400
+
+    act = client.post(
+        f"/api/v1/members/{member_id}/activate",
+        headers=headers,
+        json={"reason": "KYC cleared"},
+    )
+    assert act.status_code == 200, act.text
+    assert act.json()["status"] == "active"
+
+    dep2 = client.post(
+        "/api/v1/savings/deposit",
+        headers=headers,
+        json={
+            "member_id": member_id,
+            "account_type": "deposits",
+            "amount": "500.00",
+            "payment_method": "cash",
+        },
+    )
+    assert dep2.status_code == 200, dep2.text

@@ -3,7 +3,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Optional
 
-from sqlalchemy import Date, Enum, ForeignKey, Integer, Numeric, String
+from sqlalchemy import Boolean, Date, Enum, ForeignKey, Integer, Numeric, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.session import Base
@@ -49,9 +49,13 @@ class Loan(Base, TimestampMixin):
     notes: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
     disbursed_at: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     maturity_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    next_follow_up: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
 
     member = relationship("Member", lazy="select")
     schedules = relationship("LoanSchedule", back_populates="loan", cascade="all, delete-orphan")
+    collection_notes = relationship(
+        "CollectionNote", back_populates="loan", cascade="all, delete-orphan"
+    )
 
 
 class LoanSchedule(Base, TimestampMixin):
@@ -72,5 +76,22 @@ class LoanSchedule(Base, TimestampMixin):
         default=ScheduleStatus.PENDING,
         nullable=False,
     )
+    penalty_applied: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
     loan = relationship("Loan", back_populates="schedules")
+
+
+class CollectionNote(Base, TimestampMixin):
+    __tablename__ = "collection_notes"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    loan_id: Mapped[int] = mapped_column(
+        ForeignKey("loans.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    body: Mapped[str] = mapped_column(String(1000), nullable=False)
+    next_follow_up: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    created_by_user_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+    loan = relationship("Loan", back_populates="collection_notes")

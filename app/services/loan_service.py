@@ -80,6 +80,9 @@ def build_schedule(
 
 
 def create_loan(db: Session, data: LoanCreate) -> Loan:
+    from app.services import member_service
+
+    member_service.require_active_member(db, data.member_id)
     loan = Loan(
         loan_number=_next_loan_number(db),
         member_id=data.member_id,
@@ -99,8 +102,11 @@ def create_loan(db: Session, data: LoanCreate) -> Loan:
 
 
 def approve_loan(db: Session, loan: Loan) -> Loan:
+    from app.services import member_service
+
     if loan.status != LoanStatus.PENDING:
         raise ValueError(f"Cannot approve loan in status {loan.status.value}")
+    member_service.require_active_member(db, loan.member_id)
     loan.status = LoanStatus.APPROVED
     db.commit()
     db.refresh(loan)
@@ -123,8 +129,11 @@ def disburse_loan(
     disbursement_date: Optional[date],
     recorded_by_user_id: Optional[int],
 ) -> Transaction:
+    from app.services import member_service
+
     if loan.status != LoanStatus.APPROVED:
         raise ValueError(f"Cannot disburse loan in status {loan.status.value}")
+    member_service.require_active_member(db, loan.member_id)
 
     start = disbursement_date or date.today()
     rows, total_repayable = build_schedule(
@@ -175,6 +184,23 @@ def disburse_loan(
         notes=f"Loan {loan.loan_number} disbursement",
     )
     db.add(txn)
+
+    from app.models.fee import FeeType
+    from app.services import fee_service
+
+    processing = fee_service.get_active(db, FeeType.PROCESSING)
+    if processing:
+        fee_service.charge_fee(
+            db,
+            member_id=loan.member_id,
+            fee=processing,
+            base_amount=loan.principal,
+            loan_id=loan.id,
+            payment_method=PaymentMethod.CASH,
+            recorded_by_user_id=recorded_by_user_id,
+            notes=f"Processing fee {loan.loan_number}",
+        )
+
     return txn
 
 

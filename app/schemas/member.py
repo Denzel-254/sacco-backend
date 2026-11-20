@@ -28,6 +28,10 @@ class MemberUpdate(BaseModel):
     notes: Optional[str] = None
 
 
+class MemberSuspendRequest(BaseModel):
+    reason: Optional[str] = Field(default=None, max_length=500)
+
+
 class MemberRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

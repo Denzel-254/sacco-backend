@@ -32,6 +32,23 @@ def create_member(db: Session, data: MemberCreate) -> Member:
         notes=data.notes,
     )
     db.add(member)
+    db.flush()
+
+    from app.models.fee import FeeType
+    from app.models.transaction import PaymentMethod
+    from app.services import fee_service
+
+    membership = fee_service.get_active(db, FeeType.MEMBERSHIP)
+    if membership:
+        fee_service.charge_fee(
+            db,
+            member_id=member.id,
+            fee=membership,
+            base_amount=Decimal("0.00"),
+            payment_method=PaymentMethod.CASH,
+            notes=f"Membership fee {member.member_number}",
+        )
+
     db.commit()
     db.refresh(member)
     return member
@@ -39,6 +56,51 @@ def create_member(db: Session, data: MemberCreate) -> Member:
 
 def get_member(db: Session, member_id: int) -> Optional[Member]:
     return db.get(Member, member_id)
+
+
+def require_active_member(db: Session, member_id: int) -> Member:
+    member = get_member(db, member_id)
+    if member is None:
+        raise ValueError("Member not found")
+    if member.status == MemberStatus.SUSPENDED:
+        raise ValueError("Member is suspended and cannot transact")
+    if member.status == MemberStatus.INACTIVE:
+        raise ValueError("Member is inactive and cannot transact")
+    return member
+
+
+def _append_note(member: Member, line: str) -> None:
+    stamp = date.today().isoformat()
+    extra = f"[{stamp}] {line}".strip()
+    if not extra:
+        return
+    existing = (member.notes or "").strip()
+    combined = f"{existing}\n{extra}" if existing else extra
+    member.notes = combined[:1000]
+
+
+def suspend_member(db: Session, member: Member, reason: Optional[str] = None) -> Member:
+    if member.status == MemberStatus.SUSPENDED:
+        raise ValueError("Member is already suspended")
+    member.status = MemberStatus.SUSPENDED
+    note = "Suspended"
+    if reason:
+        note = f"Suspended: {reason}"
+    _append_note(member, note)
+    db.flush()
+    return member
+
+
+def activate_member(db: Session, member: Member, reason: Optional[str] = None) -> Member:
+    if member.status == MemberStatus.ACTIVE:
+        raise ValueError("Member is already active")
+    member.status = MemberStatus.ACTIVE
+    note = "Reactivated"
+    if reason:
+        note = f"Reactivated: {reason}"
+    _append_note(member, note)
+    db.flush()
+    return member
 
 
 def get_by_member_number(db: Session, member_number: str) -> Optional[Member]:

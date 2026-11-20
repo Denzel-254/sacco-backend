@@ -25,7 +25,10 @@ def create_loan(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    loan = loan_service.create_loan(db, body)
+    try:
+        loan = loan_service.create_loan(db, body)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     audit_service.record(
         db,
         user_id=user.id,

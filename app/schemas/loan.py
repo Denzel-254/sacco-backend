@@ -35,6 +35,7 @@ class LoanRead(BaseModel):
     notes: Optional[str] = None
     disbursed_at: Optional[date] = None
     maturity_date: Optional[date] = None
+    next_follow_up: Optional[date] = None
     created_at: datetime
 
     @classmethod

@@ -7,7 +7,7 @@ from app.models.savings import SavingsType
 from app.models.user import User
 from app.schemas.savings import DepositRequest, SavingsAccountRead, WithdrawRequest
 from app.schemas.transaction import TransactionRead
-from app.services import audit_service, savings_service
+from app.services import audit_service, member_service, savings_service
 
 router = APIRouter(prefix="/savings", tags=["savings"])
 
@@ -26,6 +26,7 @@ def deposit(
     user: User = Depends(get_current_user),
 ):
     try:
+        member_service.require_active_member(db, body.member_id)
         txn = savings_service.deposit(
             db,
             member_id=body.member_id,
@@ -68,6 +69,7 @@ def withdraw(
     user: User = Depends(get_current_user),
 ):
     try:
+        member_service.require_active_member(db, body.member_id)
         txn = savings_service.withdraw(
             db,
             member_id=body.member_id,
