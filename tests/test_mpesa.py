@@ -47,7 +47,7 @@ def test_c2b_confirm_matched_member_creates_deposit(client, admin_user, db):
     with patch(
         "app.api.v1.mpesa.sms_service.send_sms", return_value={"ok": True}
     ):
-        r = client.post("/api/v1/mpesa/c2b/confirm", json=payload)
+        r = client.post("/api/v1/lipa/c2b/confirm", json=payload)
 
     assert r.status_code == 200, r.text
     assert r.json()["ResultCode"] == 0
@@ -83,8 +83,8 @@ def test_c2b_confirm_idempotent_on_retry(client, admin_user, db):
     }
 
     with patch("app.api.v1.mpesa.sms_service.send_sms", return_value={"ok": True}):
-        r1 = client.post("/api/v1/mpesa/c2b/confirm", json=payload)
-        r2 = client.post("/api/v1/mpesa/c2b/confirm", json=payload)
+        r1 = client.post("/api/v1/lipa/c2b/confirm", json=payload)
+        r2 = client.post("/api/v1/lipa/c2b/confirm", json=payload)
 
     assert r1.status_code == 200
     assert r2.status_code == 200  # still 200 so Safaricom stops retrying
@@ -103,7 +103,7 @@ def test_c2b_confirm_unmatched_member_returns_200_no_txn(client, admin_user, db)
         "BillRefNumber": "MBR-999999",
         "MSISDN": "254700000099",
     }
-    r = client.post("/api/v1/mpesa/c2b/confirm", json=payload)
+    r = client.post("/api/v1/lipa/c2b/confirm", json=payload)
     assert r.status_code == 200
 
     txn = db.scalar(
@@ -113,7 +113,7 @@ def test_c2b_confirm_unmatched_member_returns_200_no_txn(client, admin_user, db)
 
 
 def test_c2b_validate_returns_accept(client, admin_user):
-    r = client.post("/api/v1/mpesa/c2b/validate", json={})
+    r = client.post("/api/v1/lipa/c2b/validate", json={})
     assert r.status_code == 200
     assert r.json()["ResultCode"] == 0
 
@@ -130,7 +130,7 @@ def test_stkpush_calls_daraja(client, admin_user):
         }),
     ):
         r = client.post(
-            "/api/v1/mpesa/stkpush",
+            "/api/v1/lipa/stkpush",
             json={
                 "phone": "254708374149",
                 "amount": 100,

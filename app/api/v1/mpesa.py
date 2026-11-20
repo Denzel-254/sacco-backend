@@ -10,7 +10,8 @@ from app.db.session import get_db
 from app.services import mpesa_service, reconciliation_service, sms_service
 
 logger = logging.getLogger(__name__)
-router = APIRouter(prefix="/mpesa", tags=["mpesa"])
+# Daraja rejects callback URLs that contain the word "mpesa".
+router = APIRouter(prefix="/lipa", tags=["mpesa"])
 
 # Safaricom's documented callback source IPs (2026).
 SAFARICOM_IPS = {
@@ -112,13 +113,31 @@ async def stkpush(body: StkPushRequest, request: Request):
             amount=body.amount,
             account_reference=body.account_reference,
             description=body.description,
-            callback_url=f"https://yourdomain.com/api/v1/mpesa/stk/callback",
+            callback_url=f"https://yourdomain.com/api/v1/lipa/stk/callback",
         )
     except Exception as e:
         logger.error("STK Push failed: %s", e)
         raise HTTPException(status_code=502, detail=f"Daraja error: {e}")
 
     return result
+
+
+@router.post("/stk/callback")
+def stk_callback(
+    request: Request,
+    payload: dict,
+    db: Session = Depends(get_db),
+):
+    if not _ip_allowed(request):
+        logger.warning("STK callback from disallowed IP: %s", _client_ip(request))
+        return {"ResultCode": 0, "ResultDesc": "Accepted"}
+    _check_secret(request)
+    try:
+        reconciliation_service.process_stk_callback(db, payload)
+    except Exception as e:
+        logger.error("STK callback processing error: %s | payload=%s", e, payload)
+        db.rollback()
+    return {"ResultCode": 0, "ResultDesc": "Accepted"}
 
 
 @router.get("/transactions")
