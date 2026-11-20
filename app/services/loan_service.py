@@ -4,7 +4,7 @@ from typing import Optional
 from uuid import uuid4
 
 from sqlalchemy import select, text
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from app.models.loan import Loan, LoanSchedule, LoanStatus, ScheduleStatus
 from app.models.savings import SavingsType
@@ -89,11 +89,13 @@ def create_loan(db: Session, data: LoanCreate) -> Loan:
         total_repayable=Decimal(0),
         outstanding_balance=Decimal(0),
         status=LoanStatus.PENDING,
+        purpose=data.purpose,
+        notes=data.notes,
     )
     db.add(loan)
     db.commit()
     db.refresh(loan)
-    return loan
+    return get_loan(db, loan.id)
 
 
 def approve_loan(db: Session, loan: Loan) -> Loan:
@@ -179,14 +181,20 @@ def disburse_loan(
 def list_loans(
     db: Session, skip: int = 0, limit: int = 100, status: Optional[LoanStatus] = None
 ) -> list[Loan]:
-    stmt = select(Loan).order_by(Loan.id)
+    stmt = (
+        select(Loan)
+        .options(joinedload(Loan.member))
+        .order_by(Loan.id.desc())
+    )
     if status is not None:
         stmt = stmt.where(Loan.status == status)
-    return list(db.scalars(stmt.offset(skip).limit(limit)))
+    return list(db.scalars(stmt.offset(skip).limit(limit)).unique())
 
 
 def get_loan(db: Session, loan_id: int) -> Optional[Loan]:
-    return db.get(Loan, loan_id)
+    return db.scalar(
+        select(Loan).options(joinedload(Loan.member)).where(Loan.id == loan_id)
+    )
 
 
 # ---------------------------------------------------------------------------

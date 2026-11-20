@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
 from app.db.session import get_db
-from app.models.loan import Loan, LoanStatus
+from app.models.loan import Loan, LoanSchedule, LoanStatus, ScheduleStatus
 from app.models.member import Member, MemberStatus
 from app.models.savings import SavingsAccount, SavingsType
 from app.models.transaction import PaymentMethod, Transaction, TransactionType
@@ -37,13 +37,22 @@ def summary(
             Loan.status.in_([LoanStatus.ACTIVE, LoanStatus.CLOSED])
         )
     ) or Decimal(0)
+    overdue_installments = db.scalar(
+        select(func.count(LoanSchedule.id)).where(LoanSchedule.status == ScheduleStatus.OVERDUE)
+    ) or 0
+    pending_loans = db.scalar(
+        select(func.count(Loan.id)).where(Loan.status == LoanStatus.PENDING)
+    ) or 0
 
     return {
         "total_members": int(total_members),
         "total_savings": str(total_savings),
         "active_loans": int(active_loans_count),
+        "pending_loans": int(pending_loans),
+        "overdue_installments": int(overdue_installments),
         "portfolio_outstanding": str(portfolio_outstanding),
         "total_disbursed": str(total_disbursed),
+        "as_of": datetime.now(timezone.utc).date().isoformat(),
     }
 
 
@@ -91,11 +100,104 @@ def income_statement(
         )
     ) or Decimal(0)
 
+    withdrawals_total = db.scalar(
+        select(func.coalesce(func.sum(Transaction.amount), 0)).where(
+            Transaction.transaction_type == TransactionType.SAVINGS_WITHDRAWAL,
+            *([Transaction.occurred_at >= start_dt] if start_dt else []),
+            *([Transaction.occurred_at <= end_dt] if end_dt else []),
+        )
+    ) or Decimal(0)
+
+    disbursements_total = db.scalar(
+        select(func.coalesce(func.sum(Transaction.amount), 0)).where(
+            Transaction.transaction_type == TransactionType.LOAN_DISBURSEMENT,
+            *([Transaction.occurred_at >= start_dt] if start_dt else []),
+            *([Transaction.occurred_at <= end_dt] if end_dt else []),
+        )
+    ) or Decimal(0)
+
+    fees_total = db.scalar(
+        select(func.coalesce(func.sum(Transaction.amount), 0)).where(
+            Transaction.transaction_type.in_(
+                [TransactionType.FEE_PAYMENT, TransactionType.PENALTY_PAYMENT]
+            ),
+            *([Transaction.occurred_at >= start_dt] if start_dt else []),
+            *([Transaction.occurred_at <= end_dt] if end_dt else []),
+        )
+    ) or Decimal(0)
+
+    net_cash = (
+        Decimal(deposits_total)
+        + Decimal(repayments_total)
+        + Decimal(fees_total)
+        - Decimal(withdrawals_total)
+        - Decimal(disbursements_total)
+    )
+
     return {
-        "period": {"start": str(start) if start else None, "end": str(end) if end else None},
+        "period": {
+            "start": str(start) if start else None,
+            "end": str(end) if end else None,
+        },
+        "generated_at": datetime.now(timezone.utc).isoformat(),
         "interest_earned": str(interest_earned),
         "deposits_received": str(deposits_total),
         "repayments_received": str(repayments_total),
+        "fees_collected": str(fees_total),
+        "withdrawals_paid": str(withdrawals_total),
+        "disbursements_paid": str(disbursements_total),
+        "net_cash_movement": str(net_cash),
+        "sacco_name": "SakoBora SACCO",
+    }
+
+
+@router.get("/calendar")
+def calendar(
+    db: Session = Depends(get_db),
+    _user: User = Depends(get_current_user),
+    month: int | None = Query(None, ge=1, le=12),
+    year: int | None = Query(None, ge=2000),
+):
+    """Live installment calendar for the selected month (defaults to today)."""
+    today = datetime.now(timezone.utc).date()
+    year = year or today.year
+    month = month or today.month
+    start = date(year, month, 1)
+    if month == 12:
+        end = date(year + 1, 1, 1)
+    else:
+        end = date(year, month + 1, 1)
+
+    rows = db.execute(
+        select(
+            LoanSchedule.due_date,
+            LoanSchedule.amount_due,
+            LoanSchedule.amount_paid,
+            LoanSchedule.status,
+            Loan.loan_number,
+            Loan.member_id,
+        )
+        .join(Loan, Loan.id == LoanSchedule.loan_id)
+        .where(LoanSchedule.due_date >= start, LoanSchedule.due_date < end)
+        .order_by(LoanSchedule.due_date)
+    ).all()
+
+    events = [
+        {
+            "date": str(due),
+            "title": f"{loan_number} installment",
+            "amount": str(amount_due),
+            "paid": str(amount_paid),
+            "status": status.value if hasattr(status, "value") else str(status),
+            "member_id": member_id,
+        }
+        for due, amount_due, amount_paid, status, loan_number, member_id in rows
+    ]
+    return {
+        "year": year,
+        "month": month,
+        "today": str(today),
+        "events": events,
     }
 
 

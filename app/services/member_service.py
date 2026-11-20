@@ -1,11 +1,18 @@
 from datetime import date
+from decimal import Decimal
 from typing import Optional
 
-from sqlalchemy import select, text
-from sqlalchemy.orm import Session
+from sqlalchemy import func, select, text
+from sqlalchemy.orm import Session, joinedload
 
+from app.models.loan import Loan, LoanStatus
 from app.models.member import Member, MemberStatus
-from app.schemas.member import MemberCreate, MemberUpdate
+from app.models.savings import SavingsAccount, SavingsType
+from app.models.transaction import Transaction
+from app.schemas.loan import LoanRead
+from app.schemas.member import MemberCreate, MemberProfile, MemberRead, MemberUpdate
+from app.schemas.savings import SavingsAccountRead
+from app.schemas.transaction import TransactionRead
 
 
 def _next_member_number(db: Session) -> str:
@@ -45,6 +52,90 @@ def list_members(
     if status is not None:
         stmt = stmt.where(Member.status == status)
     return list(db.scalars(stmt.offset(skip).limit(limit)))
+
+
+def _balances_for(db: Session, member_ids: list[int]) -> dict[int, dict]:
+    out = {
+        mid: {
+            "savings_balance": Decimal("0.00"),
+            "shares_balance": Decimal("0.00"),
+            "active_loans": 0,
+            "outstanding_loans": Decimal("0.00"),
+        }
+        for mid in member_ids
+    }
+    if not member_ids:
+        return out
+
+    for member_id, account_type, balance in db.execute(
+        select(SavingsAccount.member_id, SavingsAccount.account_type, SavingsAccount.balance).where(
+            SavingsAccount.member_id.in_(member_ids)
+        )
+    ):
+        if account_type == SavingsType.SHARES:
+            out[member_id]["shares_balance"] = Decimal(balance)
+        else:
+            out[member_id]["savings_balance"] += Decimal(balance)
+
+    for member_id, count, outstanding in db.execute(
+        select(
+            Loan.member_id,
+            func.count(Loan.id),
+            func.coalesce(func.sum(Loan.outstanding_balance), 0),
+        )
+        .where(Loan.member_id.in_(member_ids), Loan.status == LoanStatus.ACTIVE)
+        .group_by(Loan.member_id)
+    ):
+        out[member_id]["active_loans"] = int(count)
+        out[member_id]["outstanding_loans"] = Decimal(outstanding)
+
+    return out
+
+
+def to_member_read(member: Member, extras: dict | None = None) -> MemberRead:
+    extras = extras or {}
+    base = MemberRead.model_validate(member)
+    return base.model_copy(update=extras)
+
+
+def list_members_read(
+    db: Session, skip: int = 0, limit: int = 100, status: Optional[MemberStatus] = None
+) -> list[MemberRead]:
+    members = list_members(db, skip=skip, limit=limit, status=status)
+    extras = _balances_for(db, [m.id for m in members])
+    return [to_member_read(m, extras.get(m.id)) for m in members]
+
+
+def member_profile(db: Session, member_id: int) -> Optional[MemberProfile]:
+    member = get_member(db, member_id)
+    if member is None:
+        return None
+    extras = _balances_for(db, [member.id]).get(member.id, {})
+    savings = list(
+        db.scalars(select(SavingsAccount).where(SavingsAccount.member_id == member_id))
+    )
+    loans = list(
+        db.scalars(
+            select(Loan)
+            .options(joinedload(Loan.member))
+            .where(Loan.member_id == member_id)
+            .order_by(Loan.id.desc())
+        ).unique()
+    )
+    txns = list(
+        db.scalars(
+            select(Transaction)
+            .where(Transaction.member_id == member_id)
+            .order_by(Transaction.occurred_at.desc())
+            .limit(20)
+        )
+    )
+    return MemberProfile(
+        member=to_member_read(member, extras),
+        savings=[SavingsAccountRead.model_validate(s) for s in savings],
+        loans=[LoanRead.from_loan(loan) for loan in loans],
+        recent_transactions=[TransactionRead.model_validate(t) for t in txns],
+    )
 
 
 def update_member(db: Session, member: Member, data: MemberUpdate) -> Member:

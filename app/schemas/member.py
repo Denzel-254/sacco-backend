@@ -1,9 +1,13 @@
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.models.member import MemberStatus
+from app.schemas.loan import LoanRead
+from app.schemas.savings import SavingsAccountRead
+from app.schemas.transaction import TransactionRead
 
 
 class MemberCreate(BaseModel):
@@ -37,3 +41,14 @@ class MemberRead(BaseModel):
     status: MemberStatus
     notes: Optional[str] = None
     created_at: datetime
+    savings_balance: Decimal = Decimal("0.00")
+    shares_balance: Decimal = Decimal("0.00")
+    active_loans: int = 0
+    outstanding_loans: Decimal = Decimal("0.00")
+
+
+class MemberProfile(BaseModel):
+    member: MemberRead
+    savings: list[SavingsAccountRead] = []
+    loans: list[LoanRead] = []
+    recent_transactions: list[TransactionRead] = []

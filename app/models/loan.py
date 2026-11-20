@@ -45,6 +45,8 @@ class Loan(Base, TimestampMixin):
     status: Mapped[LoanStatus] = mapped_column(
         Enum(LoanStatus, name="loan_status"), default=LoanStatus.PENDING, nullable=False
     )
+    purpose: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    notes: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
     disbursed_at: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     maturity_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
 

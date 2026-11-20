@@ -39,7 +39,7 @@ def create_loan(
         },
     )
     db.commit()
-    return loan
+    return LoanRead.from_loan(loan)
 
 
 @router.get("", response_model=list[LoanRead])
@@ -50,7 +50,8 @@ def list_loans(
     limit: int = 100,
     status_filter: LoanStatus | None = None,
 ):
-    return loan_service.list_loans(db, skip=skip, limit=limit, status=status_filter)
+    loans = loan_service.list_loans(db, skip=skip, limit=limit, status=status_filter)
+    return [LoanRead.from_loan(loan) for loan in loans]
 
 
 @router.get("/{loan_id}", response_model=LoanRead)
@@ -62,7 +63,7 @@ def get_loan(
     loan = loan_service.get_loan(db, loan_id)
     if loan is None:
         raise HTTPException(status_code=404, detail="Loan not found")
-    return loan
+    return LoanRead.from_loan(loan)
 
 
 @router.get("/{loan_id}/schedule", response_model=list[LoanScheduleRead])
@@ -103,7 +104,7 @@ def approve(
         new_value={"status": loan.status.value},
     )
     db.commit()
-    return loan
+    return LoanRead.from_loan(loan_service.get_loan(db, loan.id))
 
 
 @router.post("/{loan_id}/reject", response_model=LoanRead)
@@ -128,7 +129,7 @@ def reject(
         new_value={"status": loan.status.value},
     )
     db.commit()
-    return loan
+    return LoanRead.from_loan(loan_service.get_loan(db, loan.id))
 
 
 @router.post("/{loan_id}/disburse", response_model=LoanRead)
@@ -164,8 +165,8 @@ def disburse(
         },
     )
     db.commit()
-    db.refresh(loan)
-    return loan
+    loan = loan_service.get_loan(db, loan.id)
+    return LoanRead.from_loan(loan)
 
 
 @router.post("/{loan_id}/repay", response_model=RepaymentResponse)

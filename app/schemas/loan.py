@@ -13,6 +13,8 @@ class LoanCreate(BaseModel):
     principal: Decimal = Field(gt=0, max_digits=14, decimal_places=2)
     interest_rate: Decimal = Field(ge=0, le=100, max_digits=5, decimal_places=2)
     term_months: int = Field(gt=0, le=120)
+    purpose: Optional[str] = Field(default=None, max_length=120)
+    notes: Optional[str] = Field(default=None, max_length=1000)
 
 
 class LoanRead(BaseModel):
@@ -21,15 +23,30 @@ class LoanRead(BaseModel):
     id: int
     loan_number: str
     member_id: int
+    member_name: Optional[str] = None
+    member_number: Optional[str] = None
     principal: Decimal
     interest_rate: Decimal
     term_months: int
     total_repayable: Decimal
     outstanding_balance: Decimal
     status: LoanStatus
+    purpose: Optional[str] = None
+    notes: Optional[str] = None
     disbursed_at: Optional[date] = None
     maturity_date: Optional[date] = None
     created_at: datetime
+
+    @classmethod
+    def from_loan(cls, loan) -> "LoanRead":
+        member = getattr(loan, "member", None)
+        data = cls.model_validate(loan)
+        return data.model_copy(
+            update={
+                "member_name": getattr(member, "full_name", None),
+                "member_number": getattr(member, "member_number", None),
+            }
+        )
 
 
 class LoanScheduleRead(BaseModel):
